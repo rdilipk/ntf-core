@@ -1,0 +1,65 @@
+name: io_uring check (temporary)
+
+on:
+  push:
+    branches:
+      - tmp/ioring-check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ioring-check
+  cancel-in-progress: true
+
+jobs:
+  ioring-check:
+    name: "Linux io_uring"
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Save the proactor stream socket as it was before the change
+        run: |
+          mkdir -p .baseline
+          git show 0456a5f3b448fe8aee747301364664cb3a255ba1^:groups/ntc/ntcp/ntcp_streamsocket.cpp > .baseline/ntcp_streamsocket.cpp
+          git show 0456a5f3b448fe8aee747301364664cb3a255ba1^:groups/ntc/ntcp/ntcp_streamsocket.h > .baseline/ntcp_streamsocket.h
+          git diff --stat 0456a5f3b448fe8aee747301364664cb3a255ba1 HEAD
+
+      - name: Restore dependency image
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ntf_deps_image.tar.gz
+          key: ioring-check-deps-${{ hashFiles('.github/workflows/docker/Dockerfile', '.github/workflows/docker/build_deps.sh') }}
+
+      - name: Build dependency image
+        if: steps.cache-restore.outputs.cache-hit != 'true'
+        run: |
+          docker build --tag ntf-deps --platform linux/amd64 .github/workflows/docker
+          docker save ntf-deps:latest | gzip > ntf_deps_image.tar.gz
+
+      - name: Load dependency image
+        if: steps.cache-restore.outputs.cache-hit == 'true'
+        run: docker load < ntf_deps_image.tar.gz
+
+      - name: Save dependency image
+        if: steps.cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ntf_deps_image.tar.gz
+          key: ioring-check-deps-${{ hashFiles('.github/workflows/docker/Dockerfile', '.github/workflows/docker/build_deps.sh') }}
+
+      # Docker's default seccomp profile blocks the io_uring system calls.
+      - name: Build and test
+        run: |
+          uname -r
+          cat /proc/sys/kernel/io_uring_disabled || true
+          docker run --rm \
+            --security-opt seccomp=unconfined \
+            --ulimit memlock=-1:-1 \
+            -v "$(pwd)":/workspace/ntf-core \
+            ntf-deps /bin/bash /workspace/ntf-core/.github/ioring_check.sh
